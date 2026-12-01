@@ -37,6 +37,23 @@ public enum PasteboardTypes {
     public static let promisedSuggestedName = "com.apple.pasteboard.promised-suggested-file-name"
     public static let filePromiseMetadata = "com.apple.NSFilePromiseItemMetaData"
 
+    /// Types that say where or how something was copied rather than what was
+    /// copied. They are stored and pasted back, but left out of `ContentHash`,
+    /// so copying the same thing again moves its card to the front.
+    public static let notContent: Set = [
+        // Chromium and Electron apps (Arc, Chrome, Claude, Slack, …): an id of the
+        // frame the copy came from, different in every tab and after every reload.
+        "org.chromium.internal.source-rfh-token",
+        // Chromium: the page the copy came from.
+        "org.chromium.source-url",
+        source,
+        remoteClipboard,
+        // Raycast marks the clipboard it puts back after pasting.
+        "com.raycast.RestoredType",
+        // RustDesk marks which side of a remote session wrote the clipboard.
+        "dyn.com.rustdesk.owner",
+    ]
+
     public static let imageTypes = [png, tiff, jpeg, heic]
     public static let textTypes = [plainText, utf16PlainText, legacyString]
     public static let richTextTypes = [rtf, html, rtfd]

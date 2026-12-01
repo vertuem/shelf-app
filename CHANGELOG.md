@@ -6,6 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-01
+
+### Fixed
+- Copying something that was already on the shelf could add a second card instead of moving the first one to the front. Two causes: apps list the parts of a copy in a different order from one copy to the next (Arc and Conductor do this with links), and browsers and Electron apps (Arc, Chrome, Claude, Slack, …) add a tag that changes with every tab and reload. Shelf now ignores both when it compares copies. Once after updating, cards that already hold the same copy are merged into one: the most recently used card stays, and it keeps every pinboard, title and recognized text of the others.
+
 ## [0.1.3] - 2026-10-31
 
 **Coming from 0.1.1 or 0.1.2?** Those versions only download the update: quit Shelf first (Settings, ⌘Q), then drag the new one to Applications. From 0.1.3 on, Install Update does everything.
