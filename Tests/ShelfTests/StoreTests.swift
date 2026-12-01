@@ -340,4 +340,71 @@ final class StoreTests: XCTestCase {
         XCTAssertFalse(printed.contains("hunter2"))
         XCTAssertTrue(printed.contains(item.id.uuidString))
     }
+
+    // MARK: Content hash upgrade
+
+    /// Two cards holding the same link, stored before ContentHash v2: the app
+    /// listed the types in another order, so the old fingerprints differed.
+    private func insertLegacyRepeat(_ text: String, at date: Date, typesReversed: Bool) async throws -> ClipItem {
+        let data = Data(text.utf8)
+        var representations = [ClipRepresentation(uti: PasteboardTypes.url, data: data),
+                               ClipRepresentation(uti: PasteboardTypes.plainText, data: data)]
+        if typesReversed { representations.reverse() }
+        let legacyHash = Data(SHA.digest(Data((representations.map(\.uti).joined() + text).utf8)))
+        return try await env.store.insert(CapturedItem(capturedAt: date, kind: .link, hash: legacyHash, byteSize: data.count * 2,
+                                                       preview: text, url: text, representations: representations))
+    }
+
+    func testNormalizingHashesMergesRepeatsAndKeepsPinsAndTitles() async throws {
+        let older = try await insertLegacyRepeat("https://example.com", at: Date(timeIntervalSinceNow: -600), typesReversed: false)
+        let newer = try await insertLegacyRepeat("https://example.com", at: Date(timeIntervalSinceNow: -60), typesReversed: true)
+        let other = try await env.store.insert(Make.text("unrelated", at: Date(timeIntervalSinceNow: -30)))
+        XCTAssertNotEqual(older.id, newer.id)
+
+        let board = try await env.store.createPinboard(name: "Links")
+        try await env.store.pin(older.id, to: board.id)
+        try await env.store.setTitle(older.id, title: "Example")
+        try await env.store.removeFromHistory([older.id])
+
+        let merged = try await env.store.normalizeContentHashes()
+        XCTAssertEqual(merged, 1)
+
+        let history = try await env.store.history()
+        XCTAssertEqual(history.map(\.id), [other.id, newer.id])
+        let kept = try await env.store.item(newer.id)
+        XCTAssertEqual(kept?.title, "Example")
+        XCTAssertEqual(kept?.createdAt.timeIntervalSince1970 ?? 0, older.createdAt.timeIntervalSince1970, accuracy: 0.01)
+        let pinned = try await env.store.items(onPinboard: board.id)
+        XCTAssertEqual(pinned.map(\.id), [newer.id])
+        let olderGone = try await env.store.item(older.id)
+        XCTAssertNil(olderGone)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: env.paths.blobDirectory(for: older.id).path))
+
+        // The next copy of the same link matches the merged card.
+        let again = try await env.store.insert(CapturedItem(
+            kind: .link, hash: ContentHash.of([ClipRepresentation(uti: PasteboardTypes.plainText, data: Data("https://example.com".utf8)),
+                                               ClipRepresentation(uti: PasteboardTypes.url, data: Data("https://example.com".utf8))]),
+            byteSize: 38, representations: []))
+        XCTAssertEqual(again.id, newer.id)
+    }
+
+    func testNormalizingHashesRunsOnce() async throws {
+        _ = try await env.store.normalizeContentHashes()
+        _ = try await insertLegacyRepeat("https://example.com", at: Date(timeIntervalSinceNow: -60), typesReversed: false)
+        _ = try await insertLegacyRepeat("https://example.com", at: Date(), typesReversed: true)
+        let merged = try await env.store.normalizeContentHashes()
+        XCTAssertEqual(merged, 0)
+        let count = try await env.store.historyCount()
+        XCTAssertEqual(count, 2)
+    }
+
+    func testNormalizingHashesLeavesOversizedItemsAlone() async throws {
+        let data = Data("big".utf8)
+        let legacy = Data(repeating: 7, count: 32)
+        let oversized = try await env.store.insert(CapturedItem(kind: .text, hash: legacy, byteSize: 50_000_000, oversized: true,
+                                                                representations: [ClipRepresentation(uti: PasteboardTypes.plainText, data: data)]))
+        _ = try await env.store.normalizeContentHashes()
+        let stored = try await env.store.item(oversized.id)
+        XCTAssertEqual(stored?.hash, legacy)
+    }
 }

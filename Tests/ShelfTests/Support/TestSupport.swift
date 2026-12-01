@@ -35,30 +35,32 @@ func removeIfPresent(_ url: URL) {
 enum Make {
     static func text(_ text: String, app: String = "Notes", bundleID: String = "com.apple.Notes", at date: Date = Date()) -> CapturedItem {
         let data = Data(text.utf8)
+        let representations = [ClipRepresentation(uti: "public.utf8-plain-text", data: data)]
         return CapturedItem(
             capturedAt: date,
             kind: .text,
             sourceBundleID: bundleID,
             sourceAppName: app,
-            hash: Data(SHA.digest(data)),
+            hash: ContentHash.of(representations),
             byteSize: data.count,
             preview: TextPreview.make(text),
-            representations: [ClipRepresentation(uti: "public.utf8-plain-text", data: data)]
+            representations: representations
         )
     }
 
     static func image(at date: Date = Date(), app: String = "Preview", seed: Int = 0) -> CapturedItem {
         let data = Data((0..<64).map { UInt8(($0 + seed) % 256) })
+        let representations = [ClipRepresentation(uti: "public.png", data: data)]
         return CapturedItem(
             capturedAt: date,
             kind: .image,
             sourceBundleID: "com.apple.Preview",
             sourceAppName: app,
-            hash: Data(SHA.digest(data)),
+            hash: ContentHash.of(representations),
             byteSize: data.count,
             width: 640,
             height: 480,
-            representations: [ClipRepresentation(uti: "public.png", data: data)],
+            representations: representations,
             thumbnail: Data([1, 2, 3])
         )
     }

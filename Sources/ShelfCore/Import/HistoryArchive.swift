@@ -125,13 +125,16 @@ public enum HistoryArchive {
                                    data: try Data(contentsOf: Self.contained(type.path, in: blobRoot)))
             }
             let thumbnail = try? Data(contentsOf: staging.appendingPathComponent("thumbs/\(key).heic"))
+            // Archives from before ContentHash v2 carry the old fingerprint; recompute
+            // it where everything that was hashed is in the archive.
+            let hash = item.oversized || item.promised ? item.hash : ContentHash.of(representations)
             let captured = CapturedItem(
                 capturedAt: item.createdAt, kind: item.kind, sourceBundleID: item.sourceBundleID,
-                sourceAppName: item.sourceAppName, hash: item.hash, byteSize: item.byteSize, oversized: item.oversized,
+                sourceAppName: item.sourceAppName, hash: hash, byteSize: item.byteSize, oversized: item.oversized,
                 preview: item.preview, width: item.width, height: item.height, filePaths: item.filePaths, url: item.url,
                 colorHex: item.colorHex, promised: item.promised, representations: representations, thumbnail: thumbnail
             )
-            if existingHashes.contains(item.hash) {
+            if existingHashes.contains(hash) {
                 result.duplicates += 1
             } else {
                 result.imported += 1

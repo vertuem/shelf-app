@@ -742,6 +742,96 @@ public actor Store {
                           blobBytes: blobs.diskUsage(), imageCount: counts.2, oldImageCount: counts.3)
     }
 
+    // MARK: Content hash upgrade
+
+    /// Brings every item to the current `ContentHash` recipe once, then merges
+    /// items that turn out to hold the same copy. Returns how many items were
+    /// merged into another. Does nothing once `meta.content_hash_version` is current.
+    ///
+    /// Reading and decrypting the payloads happens off the actor, so copies made
+    /// meanwhile are recorded without waiting. Oversized and promised items keep
+    /// their hash: what was hashed at capture is no longer all stored.
+    @discardableResult
+    public nonisolated func normalizeContentHashes() async throws -> Int {
+        let db = try pool()
+        let done = try await db.read { db in
+            try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = 'content_hash_version'").flatMap(Int.init)
+        }
+        if let done, done >= ContentHash.version { return 0 }
+
+        let rows = try await db.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT t.item_id, t.item_index, t.uti, t.blob_path FROM item_type t
+                JOIN item ON item.id = t.item_id
+                WHERE item.oversized = 0 AND item.promised = 0
+                ORDER BY t.item_id, t.ordinal
+                """).map { row -> (key: String, index: Int, uti: String, path: String) in
+                (row["item_id"], row["item_index"], row["uti"], row["blob_path"])
+            }
+        }
+        var hashes: [String: Data] = [:]
+        for (key, types) in Dictionary(grouping: rows, by: \.key) {
+            // An unreadable payload (a file deleted by hand) keeps the old hash.
+            guard let representations = try? types.map({ type in
+                ClipRepresentation(itemIndex: type.index, uti: type.uti, data: try blobs.read(relativePath: type.path))
+            }) else { continue }
+            hashes[key] = ContentHash.of(representations)
+        }
+        return try await applyContentHashes(hashes)
+    }
+
+    private func applyContentHashes(_ hashes: [String: Data]) throws -> Int {
+        let deleted: [String] = try pool().write { db in
+            for (key, hash) in hashes {
+                try db.execute(sql: "UPDATE item SET hash = ? WHERE id = ?", arguments: [hash, key])
+            }
+            var deleted: [String] = []
+            let repeated = try Data.fetchAll(db, sql: "SELECT hash FROM item GROUP BY hash HAVING COUNT(*) > 1")
+            for hash in repeated {
+                deleted += try Self.mergeItems(withHash: hash, db: db)
+            }
+            try db.execute(sql: "INSERT OR REPLACE INTO meta(key, value) VALUES ('content_hash_version', ?)",
+                           arguments: ["\(ContentHash.version)"])
+            return deleted
+        }
+        deleted.forEach { blobs.removeFiles(for: Rows.uuid($0)) }
+        if !deleted.isEmpty { broadcaster.send(.reloaded) }
+        return deleted.count
+    }
+
+    /// Keeps the most recently used item of a group, as `insert` would have
+    /// matched it, and folds the others into it: the latest use, the earliest
+    /// capture, in history if any was, every pinboard any was on, and a title,
+    /// recognized text or link title the keeper lacks. Returns the removed ids.
+    private static func mergeItems(withHash hash: Data, db: Database) throws -> [String] {
+        let keys = try String.fetchAll(db, sql: "SELECT id FROM item WHERE hash = ? ORDER BY last_used_at DESC, created_at DESC",
+                                       arguments: [hash])
+        guard let keeper = keys.first, keys.count > 1 else { return [] }
+        let others = Array(keys.dropFirst())
+        let placeholders = databaseQuestionMarks(count: others.count)
+        let otherArguments = StatementArguments(others)
+
+        func firstOther(_ column: String) -> String {
+            "(SELECT \(column) FROM item WHERE id IN (\(placeholders)) AND \(column) IS NOT NULL ORDER BY last_used_at DESC LIMIT 1)"
+        }
+        try db.execute(sql: """
+            UPDATE item SET
+                last_used_at = (SELECT MAX(last_used_at) FROM item WHERE hash = ?),
+                created_at = (SELECT MIN(created_at) FROM item WHERE hash = ?),
+                in_history = (SELECT MAX(in_history) FROM item WHERE hash = ?),
+                title = COALESCE(title, \(firstOther("title"))),
+                ocr_text = COALESCE(ocr_text, \(firstOther("ocr_text"))),
+                link_title = COALESCE(link_title, \(firstOther("link_title")))
+            WHERE id = ?
+            """, arguments: [hash, hash, hash] + otherArguments + otherArguments + otherArguments + [keeper])
+        try db.execute(sql: """
+            INSERT OR IGNORE INTO pin(pinboard_id, item_id, ordinal, pinned_at)
+            SELECT pinboard_id, ?, ordinal, pinned_at FROM pin WHERE item_id IN (\(placeholders))
+            """, arguments: [keeper] + otherArguments)
+        try deleteRows(others, db: db)
+        return others
+    }
+
     /// A compact, consistent copy of the database (`VACUUM INTO`), for exports.
     public nonisolated func copyDatabase(to url: URL) async throws {
         try await pool().writeWithoutTransaction { db in

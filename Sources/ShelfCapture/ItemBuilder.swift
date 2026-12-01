@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import ShelfCore
 
 /// The app a copy came from.
@@ -79,21 +78,9 @@ public enum ItemBuilder {
         return item
     }
 
-    /// SHA-256 over every type identifier and its bytes, item by item.
+    /// The content fingerprint; see `ContentHash`.
     public static func hash(of snapshot: PasteboardSnapshot) -> Data {
-        var hasher = SHA256()
-        for representation in snapshot.representations {
-            hasher.update(data: Data("\(representation.itemIndex):\(representation.uti)\u{0}".utf8))
-            withUnsafeBytes(of: UInt64(representation.data.count).littleEndian) { hasher.update(bufferPointer: $0) }
-            hasher.update(data: representation.data)
-        }
-        for promised in snapshot.promisedTypes {
-            hasher.update(data: Data("promise:\(promised)\u{0}".utf8))
-        }
-        for skipped in snapshot.skippedTypes {
-            hasher.update(data: Data("skipped:\(skipped)\u{0}".utf8))
-        }
-        return Data(hasher.finalize())
+        ContentHash.of(snapshot.representations, promisedTypes: snapshot.promisedTypes, skippedTypes: snapshot.skippedTypes)
     }
 
     static func bestImageData(in snapshot: PasteboardSnapshot) -> Data? {

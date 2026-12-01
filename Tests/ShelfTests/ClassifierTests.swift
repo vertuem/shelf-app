@@ -132,6 +132,45 @@ final class ItemBuilderTests: XCTestCase {
         XCTAssertEqual(first.count, 32)
     }
 
+    func testHashIgnoresTheOrderOfTypes() {
+        let url = Data("https://example.com".utf8)
+        let first = PasteboardSnapshot(items: [[
+            ClipRepresentation(uti: PasteboardTypes.url, data: url),
+            ClipRepresentation(uti: PasteboardTypes.plainText, data: url),
+        ]])
+        let second = PasteboardSnapshot(items: [[
+            ClipRepresentation(uti: PasteboardTypes.plainText, data: url),
+            ClipRepresentation(uti: PasteboardTypes.url, data: url),
+        ]])
+        XCTAssertEqual(ItemBuilder.hash(of: first), ItemBuilder.hash(of: second))
+    }
+
+    func testHashIgnoresWhereSomethingWasCopiedFrom() {
+        let html = Data("<b>same</b>".utf8)
+        func copy(token: UInt8, page: String, source: String) -> PasteboardSnapshot {
+            .text("same", extra: [
+                (PasteboardTypes.html, html),
+                ("org.chromium.internal.source-rfh-token", Data(repeating: token, count: 24)),
+                ("org.chromium.source-url", Data(page.utf8)),
+                (PasteboardTypes.source, Data(source.utf8)),
+            ])
+        }
+        let first = ItemBuilder.hash(of: copy(token: 1, page: "https://a.example", source: "company.thebrowser.Browser"))
+        XCTAssertEqual(first, ItemBuilder.hash(of: copy(token: 2, page: "https://b.example", source: "com.anthropic.claudefordesktop")))
+        XCTAssertEqual(first, ItemBuilder.hash(of: .text("same", extra: [(PasteboardTypes.html, html)])))
+        XCTAssertNotEqual(first, ItemBuilder.hash(of: .text("same")))
+    }
+
+    func testHashKeepsTheOrderOfPasteboardItems() {
+        let first = ClipRepresentation(itemIndex: 0, uti: PasteboardTypes.fileURL, data: Data("file:///a".utf8))
+        let second = ClipRepresentation(itemIndex: 1, uti: PasteboardTypes.fileURL, data: Data("file:///b".utf8))
+        var swapped = [first, second]
+        swapped[0].data = second.data
+        swapped[1].data = first.data
+        XCTAssertNotEqual(ContentHash.of([first, second]), ContentHash.of(swapped))
+        XCTAssertEqual(ContentHash.of([first, second]), ContentHash.of([second, first]))
+    }
+
     static func pngData(width: Int, height: Int) -> Data? {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
                                    samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,

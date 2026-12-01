@@ -154,6 +154,7 @@ final class AppServices {
             }
             linkPreviewer.start()
             imageText.start()
+            mergeRepeatedCards()
             runRetention()
             scheduleNightlyRetention()
             updater.start()
@@ -637,6 +638,20 @@ final class AppServices {
     }
 
     // MARK: Retention
+
+    /// Once per fingerprint recipe: recomputes every card's content hash and
+    /// merges cards that turn out to hold the same copy (see `ContentHash`).
+    private func mergeRepeatedCards() {
+        let store = store
+        Task.detached(priority: .utility) {
+            do {
+                let merged = try await store.normalizeContentHashes()
+                if merged > 0 { Log.store.info("Merged \(merged, privacy: .public) repeated cards") }
+            } catch {
+                Log.store.error("Could not merge repeated cards: \(String(describing: type(of: error)), privacy: .public)")
+            }
+        }
+    }
 
     func runRetention() {
         let policy = preferences.keepHistory
